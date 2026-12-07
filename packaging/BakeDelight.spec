@@ -5,7 +5,7 @@
 #     pyinstaller packaging/BakeDelight.spec --noconfirm      (models/*.onnx must be present)
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_all
+from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules
 
 ROOT = Path(SPECPATH).parent
 paths = [str(ROOT / "scanopt"), str(ROOT / "training"), str(ROOT)]
@@ -21,7 +21,9 @@ for package in ("customtkinter", "tkinterdnd2", "OpenGL", "pyopengltk", "embreex
     binaries += package_binaries
     hidden += package_hidden
 excludes = ["torch", "torchvision", "matplotlib", "IPython", "pytest"]
-mcp_datas, mcp_binaries, mcp_hidden = collect_all("mcp")
+# mcp.cli is mcp's own command line: it needs typer and exits on import without it.
+mcp_datas, mcp_binaries = collect_data_files("mcp"), []
+mcp_hidden = collect_submodules("mcp", filter=lambda name: not name.startswith("mcp.cli"))
 
 app = Analysis([str(ROOT / "packaging" / "app.py")], pathex=paths, datas=datas, binaries=binaries,
                hiddenimports=hidden, excludes=[*excludes, "mcp"])
