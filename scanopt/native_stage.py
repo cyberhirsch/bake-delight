@@ -414,16 +414,45 @@ def fill_gutter(image: np.ndarray, mask: np.ndarray, pixels: int = 32) -> np.nda
 
 
 
+RAY_TILT = 60.0  # most a bake ray leans off its low face's normal, in degrees
+
+
 class Tracer:
     def __init__(self, positions: np.ndarray, faces: np.ndarray):
         from embreex import mesh_construction, rtcore_scene
         self.scene = rtcore_scene.EmbreeScene()
         self.mesh = mesh_construction.TriangleMesh(self.scene, positions[faces].astype(np.float32))
+        corners = positions[faces]
+        self.face_normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+        self.epsilon = 1e-6 * float(np.linalg.norm(positions.max(axis=0) - positions.min(axis=0)))
 
     def first(self, origins, directions, distances):
         result = self.scene.run(origins.astype(np.float32), directions.astype(np.float32),
                                 dists=distances.astype(np.float32), output=1)
         return result["primID"], result["u"], result["v"], result["tfar"]
+
+    def first_facing(self, origins, directions, distances, facing, rounds: int = 8):
+        """The first hit on a triangle that faces the same way as `facing`, passing through the
+        others (up to `rounds` of them): a ray that starts inside a closed part leaves it through
+        a back face first, and that inner side is not the surface seen from outside."""
+        prim, hu, hv, t = self.first(origins, directions, distances)
+        travelled = np.zeros(len(prim))
+        wrong = (prim >= 0) & (np.einsum("nc,nc->n", self.face_normals[np.maximum(prim, 0)], facing) <= 0)
+        for _ in range(rounds):
+            if not wrong.any():
+                break
+            index = np.nonzero(wrong)[0]
+            step = t[index].astype(np.float64) + self.epsilon
+            travelled[index] += step
+            left = distances[index] - travelled[index]
+            prim_i, hu_i, hv_i, t_i = self.first(origins[index] + directions[index] * travelled[index, None],
+                                                 directions[index], np.maximum(left, 0))
+            prim_i[left <= 0] = -1
+            prim[index], hu[index], hv[index], t[index] = prim_i, hu_i, hv_i, t_i
+            wrong[index] = (prim_i >= 0) & (np.einsum("nc,nc->n", self.face_normals[np.maximum(prim_i, 0)],
+                                                       facing[index]) <= 0)
+        prim[wrong] = -1
+        return prim, hu, hv, travelled + t
 
     def occluded(self, origins, directions, distances):
         return self.scene.run(origins.astype(np.float32), directions.astype(np.float32),
@@ -445,30 +474,44 @@ def rasterise_ids(uv_tris: np.ndarray, size: int) -> np.ndarray:
 
 
 def loop_tangents(positions, loop_verts, loop_uv, tri_loops, loop_normals):
-    """Per-corner tangents from the UV layout (accumulated per UV vertex), orthogonal to the
-    smooth normal, plus the bitangent sign. Close to MikkTSpace, which glTF viewers use."""
+    """Per-corner tangents and bitangent signs as MikkTSpace makes them, which glTF viewers and
+    Blender use to decode the normal map: each triangle's unit UV tangent is projected onto the
+    corner's normal plane and averaged, weighted by the corner angle, over the triangles that share
+    the corner's position, normal and UV and wind the same way in UV."""
     corner_pos = positions[loop_verts[tri_loops]]
     corner_uv = loop_uv[tri_loops].astype(np.float64)
-    e1, e2 = corner_pos[:, 1] - corner_pos[:, 0], corner_pos[:, 2] - corner_pos[:, 0]
-    d1, d2 = corner_uv[:, 1] - corner_uv[:, 0], corner_uv[:, 2] - corner_uv[:, 0]
-    det = d1[:, 0] * d2[:, 1] - d2[:, 0] * d1[:, 1]
-    det = np.where(np.abs(det) < 1e-20, 1e-20, det)[:, None]
-    tangent = (e1 * d2[:, 1:2] - e2 * d1[:, 1:2]) / det
-    bitangent = (e2 * d1[:, 0:1] - e1 * d2[:, 0:1]) / det
-    key = np.concatenate([loop_verts[:, None].astype(np.float64), np.round(loop_uv.astype(np.float64) * 1e6)], axis=1)
-    _, uv_vertex = np.unique(key, axis=0, return_inverse=True)
-    uv_vertex = uv_vertex.reshape(-1)
-    t_sum = np.zeros((uv_vertex.max() + 1, 3))
-    b_sum = np.zeros_like(t_sum)
+    d1, d2 = corner_pos[:, 1] - corner_pos[:, 0], corner_pos[:, 2] - corner_pos[:, 0]
+    t21, t31 = corner_uv[:, 1] - corner_uv[:, 0], corner_uv[:, 2] - corner_uv[:, 0]
+    area = t21[:, 0] * t31[:, 1] - t21[:, 1] * t31[:, 0]
+    preserving = area > 0
+    flip = np.where(preserving, 1.0, -1.0)[:, None]
+    face_t = normalise(t31[:, 1:2] * d1 - t21[:, 1:2] * d2) * flip
+    n = loop_normals[tri_loops]  # (faces, 3 corners, 3)
+    t = face_t[:, None, :] - n * np.sum(face_t[:, None, :] * n, axis=2, keepdims=True)
+    t = normalise(t)
+    # corner angles, measured in the plane of the corner's normal
+    weight = np.empty(tri_loops.shape)
     for k in range(3):
-        np.add.at(t_sum, uv_vertex[tri_loops[:, k]], tangent)
-        np.add.at(b_sum, uv_vertex[tri_loops[:, k]], bitangent)
-    t, b = t_sum[uv_vertex], b_sum[uv_vertex]
-    n = loop_normals
-    t = t - n * np.sum(t * n, axis=1, keepdims=True)
-    t /= np.maximum(np.linalg.norm(t, axis=1, keepdims=True), 1e-20)
-    sign = np.where(np.sum(np.cross(n, t) * b, axis=1) < 0, -1.0, 1.0)
-    return t, sign
+        e1 = corner_pos[:, (k + 1) % 3] - corner_pos[:, k]
+        e2 = corner_pos[:, (k + 2) % 3] - corner_pos[:, k]
+        e1 = normalise(e1 - n[:, k] * np.sum(e1 * n[:, k], axis=1, keepdims=True))
+        e2 = normalise(e2 - n[:, k] * np.sum(e2 * n[:, k], axis=1, keepdims=True))
+        weight[:, k] = np.arccos(np.clip(np.sum(e1 * e2, axis=1), -1, 1))
+    key = np.concatenate([loop_verts[:, None].astype(np.float64), np.round(loop_uv.astype(np.float64) * 1e6),
+                          np.round(loop_normals * 1e5)], axis=1)
+    _, vertex = np.unique(key, axis=0, return_inverse=True)
+    group = vertex.reshape(-1)[tri_loops] * 2 + preserving[:, None]  # (faces, 3)
+    total = np.zeros((group.max() + 1, 3))
+    for k in range(3):
+        np.add.at(total, group[:, k], t[:, k] * weight[:, k:k + 1])
+    tangent = np.zeros((len(loop_verts), 3))
+    sign = np.zeros(len(loop_verts))
+    for k in range(3):
+        tangent[tri_loops[:, k]] = total[group[:, k]]
+        sign[tri_loops[:, k]] = flip[:, 0]
+    nl = loop_normals
+    tangent = tangent - nl * np.sum(tangent * nl, axis=1, keepdims=True)
+    return normalise(tangent), sign
 
 
 def normalise(v: np.ndarray) -> np.ndarray:
@@ -924,14 +967,32 @@ def bake(high, low, photo, resolution: int, cage: float, max_ray: float, ao_samp
     log(f"  baking {len(tri):,} texels against {len(high_faces):,} triangles (Embree)")
 
     # Rays start just outside the low surface and look inward for the first high-res hit (as
-    # Blender's selected-to-active bake without a cage); misses then look outward.
+    # Blender's selected-to-active bake without a cage); misses then look outward. Only triangles
+    # facing the way the low surface faces count: where the start lies inside another part (at
+    # sharp or concave edges, or where parts overlap) the first hit is that part's inner side.
+    # Models with open or flipped faces fall back to the first hit of either side.
+    # The rays follow the smooth normal, so neighbouring faces agree along their shared edges, but
+    # never more than RAY_TILT degrees off the face's own normal: where a heavily reduced mesh
+    # folds sharply, the averaged normal can point along the face or behind it.
     progress(0.2)
+    corner = positions[loop_verts[tri_loops[tri]]]
+    face_normal = normalise(np.cross(corner[:, 1] - corner[:, 0], corner[:, 2] - corner[:, 0]))
+    along = np.sum(normal * face_normal, axis=1, keepdims=True)
+    lean = normal - face_normal * along
+    lean_length = np.linalg.norm(lean, axis=1, keepdims=True)
+    limit = np.radians(RAY_TILT)
+    tilted = normalise(face_normal * np.cos(limit) + lean / np.maximum(lean_length, 1e-12) * np.sin(limit))
+    tilted = np.where(lean_length > 1e-6, tilted, face_normal)
+    ray = np.where(along < np.cos(limit), tilted, normal)
     start, reach = diagonal * cage, diagonal * (cage + max_ray)
-    prim, hu, hv, _ = tracer.first(point + normal * start, -normal, np.full(len(point), reach))
-    miss = prim < 0
-    if miss.any():
-        prim_out, hu_out, hv_out, _ = tracer.first(point[miss], normal[miss], np.full(miss.sum(), diagonal * max_ray))
-        prim[miss], hu[miss], hv[miss] = prim_out, hu_out, hv_out
+    origin_in, toward_out = point + ray * start, np.full(len(point), diagonal * max_ray)
+    prim, hu, hv, _ = tracer.first_facing(origin_in, -ray, np.full(len(point), reach), ray)
+    for attempt in (lambda m: tracer.first_facing(point[m], ray[m], toward_out[m], ray[m]),
+                    lambda m: tracer.first(origin_in[m], -ray[m], np.full(m.sum(), reach)),
+                    lambda m: tracer.first(point[m], ray[m], toward_out[m])):
+        miss = prim < 0
+        if miss.any():
+            prim[miss], hu[miss], hv[miss], _ = attempt(miss)
     miss = prim < 0
     if miss.any():  # still nothing: the nearest high-res vertex
         from scipy.spatial import cKDTree
