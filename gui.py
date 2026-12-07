@@ -331,6 +331,14 @@ class DelighterGUI(TuiWidgets):
         if self._busy["delight"]:  # started while the update downloaded
             self.root.after(1000, lambda: self._install_update(release, target, new))
             return
+        others = updater.others_running(target)
+        if others:  # their files are locked: the swap would only fail and roll back
+            if messagebox.askretrycancel("Update", "Close these first; the MCP server closes with Claude:\n\n"
+                                         + "\n".join(others), parent=self.root):
+                self._install_update(release, target, new)
+            else:
+                self._update_failed(target, "cancelled: " + ", ".join(others))
+            return
         if not self._confirm_discard():
             self._update_failed(target, "cancelled")
             return

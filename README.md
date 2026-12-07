@@ -50,7 +50,7 @@ DELIGHT → VRAM presets (CPU only, 4 GB, 6–8 GB, 12 GB +) set the tile size s
 
 Settings and results are saved in `.bad` project files (1 IMPORT → project → save, or Ctrl+S).
 
-`bake-delight` runs the same pipeline without the interface:
+`bake-delight.exe`, in the app folder, runs the same pipeline without the interface:
 
 ```bat
 bake-delight new stone.bad --scan stone.obj --photo stone.jpg --set scan.faces=6000
@@ -59,9 +59,13 @@ bake-delight delight --lit lit.png --out albedo.png
 bake-delight keys
 ```
 
-`bake-delight mcp` starts an MCP server on stdio, so Claude and other agents can create projects, change settings, run scans and de-light, and follow the jobs.
+`bake-delight mcp` starts an MCP server on stdio, so Claude and other agents can create projects, change settings, run scans and de-light, and follow the jobs. To add it to Claude Code:
 
-These two run from source (see below), not from the packaged app.
+```bat
+claude mcp add --scope user bake-delight -- "C:\path\to\BakeDelight\bake-delight.exe" mcp
+```
+
+While the MCP server runs, the app cannot update itself: close Claude first, then update.
 
 ## When something goes wrong
 
@@ -82,8 +86,6 @@ python -m venv .venv
 gh release download model-overcast --repo cyberhirsch/bake-delight --pattern overcast.onnx --dir models
 .venv\Scripts\python gui.py
 ```
-
-For the command line and MCP server, also run `pip install mcp`.
 
 `pyinstaller packaging/BakeDelight.spec --noconfirm` builds the folder app. GitHub Actions builds it for every `v*` tag and attaches the zip to that release.
 

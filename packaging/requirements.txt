@@ -13,4 +13,5 @@ embreex==4.4.0.post1
 xatlas==0.0.11
 fast_simplification==0.2.0
 scipy==1.18.1
+mcp==2.3.0
 pyinstaller

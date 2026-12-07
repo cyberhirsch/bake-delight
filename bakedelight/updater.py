@@ -198,6 +198,21 @@ def launch_swap(target: Path, new: Path, log: Path, pid: int | None = None) -> N
                      stderr=subprocess.DEVNULL, close_fds=True, creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP)
 
 
+def others_running(target: Path) -> list[str]:
+    """Other processes started from the app folder, such as the MCP server Claude keeps open: they hold
+    its files, so the swap would fail. Empty if they cannot be listed."""
+    folder = str(target).replace("'", "''") + "\\"
+    script = ("Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and "
+              f"$_.ExecutablePath.StartsWith('{folder}', 'OrdinalIgnoreCase') -and $_.ProcessId -ne {os.getpid()} }} | "
+              "ForEach-Object { $_.Name + ' (PID ' + $_.ProcessId + ')' }")
+    try:
+        result = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True,
+                                text=True, timeout=30, creationflags=subprocess.CREATE_NO_WINDOW)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+
+
 def last_failure(log: Path) -> str | None:
     """What went wrong in the last update, once: the log is removed after reading."""
     try:

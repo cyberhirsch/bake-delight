@@ -1,7 +1,8 @@
 """Bake & Delight MCP server (stdio): lets Claude and other agents create projects and run jobs.
 
-Register with Claude Code:
-    claude mcp add bake-delight -- "<repo>\\training\\.venv\\Scripts\\python.exe" "<repo>\\bake_delight.py" mcp
+Register with Claude Code, from the packaged app or from source:
+    claude mcp add --scope user bake-delight -- "<app folder>\\bake-delight.exe" mcp
+    claude mcp add --scope user bake-delight -- "<repo>\\training\\.venv\\Scripts\\python.exe" "<repo>\\bake_delight.py" mcp
 
 Runs take from seconds (de-light) to minutes (QuadWild), so they are jobs: run_scan and
 run_delight start one and return its id at once; job_status reports progress and, when
@@ -52,7 +53,8 @@ class Job:
         self.state, self.result, self.error = "running", None, None
         self.log = collections.deque(maxlen=200)
         self.started, self.ended = time.time(), None
-        command = [sys.executable, str(LAUNCHER), kind, str(project), "--json"]
+        launcher = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, str(LAUNCHER)]  # bake-delight.exe
+        command = [*launcher, kind, str(project), "--json"]
         self.process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                         text=True, errors="replace", env=dict(os.environ, PYTHONUNBUFFERED="1"),
                                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))

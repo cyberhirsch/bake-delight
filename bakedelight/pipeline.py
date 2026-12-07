@@ -53,6 +53,13 @@ def scanopt_python(machine: dict) -> str:
     return machine["scanopt_python"] or os.environ.get("SCANOPT_PYTHON") or (str(candidate) if candidate.is_file() else sys.executable)
 
 
+def scanopt_command(machine: dict) -> list[str]:
+    """How to start scanopt: the packaged app's BakeDelightJob.exe, else a Python with scanopt.py."""
+    if getattr(sys, "frozen", False):
+        return [str(Path(sys.executable).parent / "BakeDelightJob.exe")]
+    return [scanopt_python(machine), "-u", str(SCANOPT_SCRIPT)]
+
+
 def _finished(started: float) -> dict:
     return {"seconds": round(time.time() - started, 1), "finished": datetime.now().isoformat(timespec="seconds")}
 
@@ -94,7 +101,7 @@ def scan_command(project: Project, machine: dict | None = None) -> tuple[list[st
         raise ProjectError(f"scan.photo: no such file {s['photo']!r}")
     scan = Path(s["scan"])
     out = Path(s["out"]) if s["out"] else scan.with_name(scan.stem + "_optimized")
-    command = [scanopt_python(machine), "-u", str(SCANOPT_SCRIPT), str(scan), "--out", str(out),
+    command = [*scanopt_command(machine), str(scan), "--out", str(out),
                "--source", s["source"], "--faces", str(s["faces"]), "--remesher", s["remesher"], "--resolution", str(s["resolution"]),
                "--margin", str(s["margin"]), "--ao-samples", str(s["ao_samples"]),
                "--cage", f"{s['cage']:.4f}", "--max-ray", f"{s['max_ray']:.4f}",
